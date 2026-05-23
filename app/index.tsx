@@ -1,4 +1,6 @@
+import { useAppDispatch } from "@/hooks";
 import { supabase } from "@/lib/supabase";
+import { RootState, store } from "@/store";
 import { Camera } from "expo-camera";
 import Constants from "expo-constants";
 import * as ImagePicker from "expo-image-picker";
@@ -15,6 +17,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { Provider, useSelector } from "react-redux";
 
 type Coordinates = {
   latitude: number;
@@ -108,6 +111,11 @@ export default function Index() {
   const [notification, setNotification] = useState<
     Notifications.Notification | undefined
   >(undefined);
+
+  const dispatch = useAppDispatch();
+  const count = useSelector((state: RootState) => state.counter.value);
+  const status = useSelector((state: RootState) => state.counter.status);
+  const error = useSelector((state: RootState) => state.counter.error);
 
   useEffect(() => {
     registerForPushNotificationsAsync()
@@ -274,23 +282,37 @@ export default function Index() {
       return;
     }
 
+    // COUNTER
+    let successCount = 0;
+    let failedCount = 0;
+
     try {
       const coords = await getCurrentLocation();
 
       if (!coords) {
+        failedCount++;
         throw new Error("Location not found");
       }
 
-      await MediaLibrary.saveToLibraryAsync(image);
+      // Save to gallery
+      try {
+        await MediaLibrary.saveToLibraryAsync(image);
+        successCount++;
+      } catch {
+        failedCount++;
+      }
 
-      // Upload image ke Supabase Storage
+      // Upload image
       const imageUrl = await uploadImageToSupabase(image);
 
       if (!imageUrl) {
+        failedCount++;
         throw new Error("Upload failed, no URL returned");
+      } else {
+        successCount++;
       }
 
-      // Insert data ke database
+      // Insert database
       const { error } = await supabase.from("photos").insert([
         {
           image_url: imageUrl,
@@ -299,76 +321,99 @@ export default function Index() {
         },
       ]);
 
-      if (error) throw error;
+      if (error) {
+        failedCount++;
+        throw error;
+      } else {
+        successCount++;
+      }
 
-      // Alert biasa
-      Alert.alert("Success", "Image and location saved!");
+      // Send notification (FCM / Expo Notification)
+      try {
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: "Firebase Operation Result",
+            body:
+              `${successCount} Successful, ${failedCount} Unsuccessful\n\n` +
+              `Latitude: ${coords.latitude}\n` +
+              `Longitude: ${coords.longitude}`,
+          },
+          trigger: null,
+        });
 
-      // NOTIFIKASI BERHASIL
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: "Data successfully saved",
-          body:
-            `Latitude: ${coords.latitude}\n` + `Longitude: ${coords.longitude}`,
-        },
-        trigger: null,
-      });
+        successCount++;
+      } catch {
+        failedCount++;
+      }
+
+      Alert.alert(
+        "Success",
+        `${successCount} Successful, ${failedCount} Unsuccessful`,
+      );
     } catch (error: any) {
-      console.log("Error saving image:", error);
+      console.log(error);
 
-      Alert.alert("Error", error.message);
+      failedCount++;
 
       // NOTIFIKASI GAGAL
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: "Failed to save data",
+          title: "Firebase Operation Result",
           body:
-            `${error.message}\n` +
+            `${successCount} Successful, ${failedCount} Unsuccessful\n\n` +
+            `Error: ${error.message}\n` +
             `Latitude: ${location?.latitude ?? "-"}\n` +
             `Longitude: ${location?.longitude ?? "-"}`,
         },
         trigger: null,
       });
+
+      Alert.alert(
+        "Error",
+        `${successCount} Successful, ${failedCount} Unsuccessful`,
+      );
     }
   };
 
   return (
-    <View style={[styles.container]}>
-      <Text style={styles.text}>Rafi Ghadhanfar Muhammad - 00000108353</Text>
-      <TouchableOpacity onPress={openCamera}>
-        <View style={styles.button}>
-          <Text style={styles.buttonText}>Open Camera</Text>
-        </View>
-      </TouchableOpacity>
-      <TouchableOpacity onPress={openGallery}>
-        <View style={styles.button}>
-          <Text style={styles.buttonText}>Open Gallery</Text>
-        </View>
-      </TouchableOpacity>
-      {image && (
-        <>
-          <Image
-            source={{ uri: image }}
-            style={styles.image}
-            resizeMode="cover"
-          />
-          <TouchableOpacity
-            onPress={() => {
-              setImage(null);
-            }}
-          >
-            <View style={[styles.button, { backgroundColor: "#ff2c2c" }]}>
-              <Text style={styles.buttonText}>Clear Image</Text>
-            </View>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={handleSaveImage}>
-            <View style={[styles.button, { backgroundColor: "#2c96ff" }]}>
-              <Text style={styles.buttonText}>Save Image</Text>
-            </View>
-          </TouchableOpacity>
-        </>
-      )}
-    </View>
+    <Provider store={store}>
+      <View style={[styles.container]}>
+        <Text style={styles.text}>Rafi Ghadhanfar Muhammad - 00000108353</Text>
+        <TouchableOpacity onPress={openCamera}>
+          <View style={styles.button}>
+            <Text style={styles.buttonText}>Open Camera</Text>
+          </View>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={openGallery}>
+          <View style={styles.button}>
+            <Text style={styles.buttonText}>Open Gallery</Text>
+          </View>
+        </TouchableOpacity>
+        {image && (
+          <>
+            <Image
+              source={{ uri: image }}
+              style={styles.image}
+              resizeMode="cover"
+            />
+            <TouchableOpacity
+              onPress={() => {
+                setImage(null);
+              }}
+            >
+              <View style={[styles.button, { backgroundColor: "#ff2c2c" }]}>
+                <Text style={styles.buttonText}>Clear Image</Text>
+              </View>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={handleSaveImage}>
+              <View style={[styles.button, { backgroundColor: "#2c96ff" }]}>
+                <Text style={styles.buttonText}>Save Image</Text>
+              </View>
+            </TouchableOpacity>
+          </>
+        )}
+      </View>
+    </Provider>
   );
 }
 
