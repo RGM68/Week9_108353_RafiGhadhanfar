@@ -1,12 +1,15 @@
 import { supabase } from "@/lib/supabase";
 import { Camera } from "expo-camera";
+import Constants from "expo-constants";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import * as MediaLibrary from "expo-media-library";
-import { useState } from "react";
+import * as Notifications from "expo-notifications";
+import { useEffect, useState } from "react";
 import {
   Alert,
   Image,
+  Platform,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -18,9 +21,115 @@ type Coordinates = {
   longitude: number;
 };
 
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldPlaySound: true,
+    shouldSetBadge: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+
+async function sendPushNotification(expoPushToken: string) {
+  const message = {
+    to: expoPushToken,
+    sound: "default",
+    title: "Original Title",
+    body: "Body!!",
+    data: { someData: "goesHere" },
+  };
+
+  (await fetch("https://exp.host/--/api/v2/push/send"),
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Accept-encoding": "gzip, deflate",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(message),
+    });
+}
+
+function handleRegistrationError(errorMessage: string) {
+  alert(errorMessage);
+  throw new Error(errorMessage);
+}
+
+async function registerForPushNotificationsAsync() {
+  if (Platform.OS === "android") {
+    await Notifications.setNotificationChannelAsync("default", {
+      name: "default",
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: "#5fc296",
+    });
+  }
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+  if (existingStatus !== "granted") {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+
+  if (finalStatus !== "granted") {
+    handleRegistrationError(
+      "Permission not granted to get push token for push notification!",
+    );
+    return;
+  }
+  const projectId =
+    Constants?.expoConfig?.extra?.eas?.projectId ??
+    Constants?.easConfig?.projectId;
+
+  if (!projectId) {
+    handleRegistrationError("Project ID not found");
+  }
+
+  try {
+    const pushTokenString = (
+      await Notifications.getExpoPushTokenAsync({
+        projectId,
+      })
+    ).data;
+    console.log(pushTokenString);
+    return pushTokenString;
+  } catch (e: unknown) {
+    handleRegistrationError(`${e}`);
+  }
+}
+
 export default function Index() {
   const [image, setImage] = useState<string | null>(null);
   const [location, setLocation] = useState<Coordinates | null>(null);
+
+  const [expoPushToken, setExpoPushToken] = useState("");
+  const [notification, setNotification] = useState<
+    Notifications.Notification | undefined
+  >(undefined);
+
+  useEffect(() => {
+    registerForPushNotificationsAsync()
+      .then((token) => setExpoPushToken(token ?? ""))
+      .catch((error: any) => setExpoPushToken(`${error}`));
+
+    const notificationListener = Notifications.addNotificationReceivedListener(
+      (notification) => {
+        setNotification(notification);
+      },
+    );
+
+    const responseListener =
+      Notifications.addNotificationResponseReceivedListener((response) => {
+        console.log(response);
+      });
+
+    return () => {
+      notificationListener.remove();
+      responseListener.remove();
+    };
+  }, []);
 
   const getCurrentLocation = async (): Promise<Coordinates | null> => {
     const { status } = await Location.requestForegroundPermissionsAsync();
@@ -153,52 +262,73 @@ export default function Index() {
   };
 
   const handleSaveImage = async () => {
-    // await getCurrentLocation();
-    // await saveImage();
-    // await addDataToSupabase();
-
     if (!image) {
       alert("No image selected!");
       return;
     }
 
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+
     if (!permission.granted) {
       alert("Gallery permission is required!");
       return;
     }
 
     try {
-      if (!image) {
-        Alert.alert("Error", "No image selected");
-        return;
+      const coords = await getCurrentLocation();
+
+      if (!coords) {
+        throw new Error("Location not found");
       }
 
-      const coords = await getCurrentLocation();
       await MediaLibrary.saveToLibraryAsync(image);
 
-      // Upload FIRST
+      // Upload image ke Supabase Storage
       const imageUrl = await uploadImageToSupabase(image);
 
       if (!imageUrl) {
         throw new Error("Upload failed, no URL returned");
       }
 
-      // THEN insert
+      // Insert data ke database
       const { error } = await supabase.from("photos").insert([
         {
           image_url: imageUrl,
-          latitude: coords?.latitude,
-          longitude: coords?.longitude,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
         },
       ]);
 
       if (error) throw error;
 
+      // Alert biasa
       Alert.alert("Success", "Image and location saved!");
+
+      // NOTIFIKASI BERHASIL
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: "Data successfully saved",
+          body:
+            `Latitude: ${coords.latitude}\n` + `Longitude: ${coords.longitude}`,
+        },
+        trigger: null,
+      });
     } catch (error: any) {
       console.log("Error saving image:", error);
+
       Alert.alert("Error", error.message);
+
+      // NOTIFIKASI GAGAL
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: "Failed to save data",
+          body:
+            `${error.message}\n` +
+            `Latitude: ${location?.latitude ?? "-"}\n` +
+            `Longitude: ${location?.longitude ?? "-"}`,
+        },
+        trigger: null,
+      });
     }
   };
 

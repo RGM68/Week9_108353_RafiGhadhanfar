@@ -41,3 +41,6 @@ app-example
 # generated native folders
 /ios
 /android
+
+if670-mxp-firebase-adminsdk-fbsvc-5c3bb47af1.json
+# google-services.json
